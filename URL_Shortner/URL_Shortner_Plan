@@ -1,0 +1,444 @@
+# URL Shortener Plan
+
+## 1. Goal
+Build a scalable URL shortener using:
+- Java Spring Boot for backend APIs
+- PostgreSQL for persistent storage
+- Redis for caching and hot-lookup performance
+- Docker for packaging and local development
+- AWS for container image storage and deployment
+
+The service should:
+- create short URLs from long URLs
+- redirect users from short code to original URL
+- track basic analytics like clicks
+- support expiration and optional custom aliases
+
+## 2. Core Features
+
+### Must Have
+- Shorten a long URL
+- Redirect using short code
+- Store mapping in PostgreSQL
+- Cache popular mappings in Redis
+- Dockerized application
+- Push Docker image to AWS ECR
+- Deploy on AWS
+
+### Nice to Have
+- Custom short alias
+- Expiration time for links
+- Click count analytics
+- Rate limiting
+- User authentication for managing links
+- QR code generation
+
+## 3. High-Level Architecture
+
+Client -> Load Balancer / API Gateway -> Spring Boot App -> PostgreSQL
+                                                |
+                                                -> Redis
+
+### Request Flow
+1. Client sends long URL to `POST /api/v1/urls`
+2. Spring Boot validates the URL
+3. Service generates unique short code
+4. Mapping is stored in PostgreSQL
+5. Mapping is cached in Redis
+6. API returns shortened URL
+
+### Redirect Flow
+1. Client hits `GET /{shortCode}`
+2. App checks Redis first
+3. If cache miss, app reads from PostgreSQL
+4. App updates click count asynchronously or in lightweight synchronous flow
+5. App returns HTTP `302 Found` redirect to original URL
+
+## 4. Tech Stack
+
+### Backend
+- Java 17
+- Spring Boot
+- Spring Web
+- Spring Data JPA
+- Spring Validation
+- Spring Actuator
+
+### Database
+- PostgreSQL
+
+### Cache
+- Redis
+
+### DevOps
+- Docker
+- Docker Compose
+- AWS ECR
+- AWS ECS Fargate or EC2
+- AWS RDS for PostgreSQL
+- AWS ElastiCache for Redis
+
+## 5. Data Model
+
+### Table: `short_urls`
+- `id` bigint primary key
+- `short_code` varchar unique not null
+- `original_url` text not null
+- `custom_alias` boolean default false
+- `created_at` timestamp not null
+- `expires_at` timestamp null
+- `is_active` boolean default true
+- `click_count` bigint default 0
+
+### Optional Table: `url_access_logs`
+- `id` bigint primary key
+- `short_code` varchar not null
+- `accessed_at` timestamp not null
+- `ip_address` varchar null
+- `user_agent` text null
+- `referer` text null
+
+## 6. Redis Usage
+
+Use Redis for:
+- caching `short_code -> original_url`
+- reducing repeated PostgreSQL reads
+- optionally storing rate-limit counters
+
+### Cache Strategy
+- Key: `url:{shortCode}`
+- Value: original URL and expiry metadata
+- TTL:
+  - no expiry for active records, or
+  - fixed TTL like 24 hours and refresh on read
+
+### Cache Rules
+- On create: write to PostgreSQL first, then Redis
+- On redirect: read Redis first
+- On cache miss: load from PostgreSQL and repopulate Redis
+- On delete/deactivate: evict Redis key
+
+## 7. Short Code Generation Strategy
+
+### Recommended Approach
+Use database-generated numeric ID and convert it to Base62.
+
+### Why
+- simple to implement
+- guarantees uniqueness
+- short readable code
+- avoids collision-heavy random generation
+
+### Example
+- `id = 125`
+- Base62 encoded result = `cb`
+
+### Alternative
+Random alphanumeric token of length 6 to 8 with collision retry.
+
+## 8. REST API Design
+
+### Create Short URL
+`POST /api/v1/urls`
+
+Request:
+```json
+{
+  "originalUrl": "https://example.com/some/very/long/path",
+  "customAlias": "promo2026",
+  "expiresAt": "2026-12-31T23:59:59"
+}
+```
+
+Response:
+```json
+{
+  "shortCode": "aZ91x",
+  "shortUrl": "https://your-domain.com/aZ91x",
+  "originalUrl": "https://example.com/some/very/long/path",
+  "expiresAt": "2026-12-31T23:59:59"
+}
+```
+
+### Redirect
+`GET /{shortCode}`
+
+Response:
+- `302 Found` with `Location` header
+- `404 Not Found` if code does not exist
+- `410 Gone` if expired
+
+### Get URL Details
+`GET /api/v1/urls/{shortCode}`
+
+### Deactivate URL
+`DELETE /api/v1/urls/{shortCode}`
+
+### Analytics
+`GET /api/v1/urls/{shortCode}/stats`
+
+## 9. Spring Boot Project Structure
+
+Recommended package layout:
+
+```text
+com.example.urlshortener
+├── controller
+├── service
+├── repository
+├── entity
+├── dto
+├── mapper
+├── config
+├── cache
+├── exception
+└── util
+```
+
+## 10. Implementation Plan
+
+### Phase 1: Project Setup
+- Create Spring Boot project
+- Add dependencies for Web, JPA, PostgreSQL, Redis, Validation, Actuator
+- Create environment-based configuration
+- Add health check endpoint
+
+### Phase 2: URL Shortening Module
+- Create `ShortUrl` entity
+- Create JPA repository
+- Implement create API
+- Implement Base62 encoder utility
+- Add input validation
+
+### Phase 3: Redirect Module
+- Add `GET /{shortCode}` endpoint
+- Fetch mapping from Redis, then PostgreSQL
+- Handle expired and inactive links
+- Add redirect response
+
+### Phase 4: Analytics
+- Increment click count
+- Optionally log access events
+- Add stats API
+
+### Phase 5: Redis Optimization
+- Add cache service
+- Add cache population and eviction rules
+- Add rate limiting if needed
+
+### Phase 6: Testing
+- Unit tests for service and encoder
+- Integration tests for repository and controller
+- Test redirect and cache-miss flows
+
+### Phase 7: Containerization
+- Write Dockerfile
+- Write docker-compose for app + postgres + redis
+- Test local deployment
+
+### Phase 8: AWS Deployment
+- Create ECR repository
+- Build and tag Docker image
+- Push image to ECR
+- Deploy using ECS Fargate or EC2
+- Connect to RDS and ElastiCache
+- Configure domain and HTTPS
+
+## 11. Local Development Setup
+
+### Docker Compose Services
+- `app`
+- `postgres`
+- `redis`
+
+### Environment Variables
+- `SPRING_DATASOURCE_URL`
+- `SPRING_DATASOURCE_USERNAME`
+- `SPRING_DATASOURCE_PASSWORD`
+- `SPRING_DATA_REDIS_HOST`
+- `SPRING_DATA_REDIS_PORT`
+- `APP_BASE_URL`
+
+## 12. Docker Plan
+
+### Dockerfile Responsibilities
+- use OpenJDK or Eclipse Temurin base image
+- copy built Spring Boot jar
+- expose app port
+- run jar using `java -jar`
+
+### Suggested Flow
+1. Build application jar with Maven or Gradle
+2. Build Docker image
+3. Run locally with Docker Compose
+
+### Example Build Steps
+```bash
+./mvnw clean package
+docker build -t url-shortener:latest .
+docker-compose up -d
+```
+
+## 13. AWS Deployment Plan
+
+### Recommended AWS Services
+- AWS ECR for Docker image registry
+- AWS ECS Fargate for running containers
+- AWS RDS PostgreSQL for database
+- AWS ElastiCache Redis for cache
+- AWS Application Load Balancer for traffic routing
+- AWS Route 53 for domain
+- AWS Certificate Manager for HTTPS
+- AWS CloudWatch for logs and metrics
+
+### Why ECS Fargate
+- no server management
+- easy scaling
+- clean container-based deployment
+
+### Deployment Flow
+1. Create ECR repository
+2. Authenticate Docker to ECR
+3. Build Docker image
+4. Tag image for ECR
+5. Push image to ECR
+6. Create ECS task definition
+7. Create ECS service
+8. Attach load balancer
+9. Configure environment variables and secrets
+10. Verify health check endpoint
+
+## 14. Example ECR Push Commands
+
+Replace placeholders with your account values:
+
+```bash
+aws ecr create-repository --repository-name url-shortener
+
+aws ecr get-login-password --region <region> | docker login --username AWS --password-stdin <account-id>.dkr.ecr.<region>.amazonaws.com
+
+docker build -t url-shortener .
+
+docker tag url-shortener:latest <account-id>.dkr.ecr.<region>.amazonaws.com/url-shortener:latest
+
+docker push <account-id>.dkr.ecr.<region>.amazonaws.com/url-shortener:latest
+```
+
+## 15. Non-Functional Requirements
+
+### Scalability
+- stateless Spring Boot instances
+- horizontal scaling on ECS
+- Redis reduces database pressure
+
+### Reliability
+- RDS automated backups
+- Multi-AZ option for production
+- health checks through Actuator
+
+### Security
+- validate URLs strictly
+- store secrets in AWS Secrets Manager or SSM Parameter Store
+- enable HTTPS only
+- apply rate limiting
+
+### Performance
+- Redis for hot redirects
+- database index on `short_code`
+- lightweight redirect path
+
+## 16. Database Indexing
+
+Add indexes on:
+- `short_code` unique index
+- `expires_at` if expiry cleanup is frequent
+- `created_at` for reporting queries
+
+## 17. Cleanup and Maintenance Jobs
+
+Use scheduled jobs for:
+- removing or disabling expired URLs
+- refreshing cache if needed
+- archiving old analytics records
+
+Spring Boot can use:
+- `@Scheduled` jobs
+- or separate worker / cron-based tasks
+
+## 18. Monitoring and Logging
+
+Track:
+- total URLs created
+- redirect success rate
+- cache hit ratio
+- average redirect latency
+- error rate
+
+Use:
+- Spring Boot Actuator
+- CloudWatch logs
+- CloudWatch alarms
+
+## 19. CI/CD Plan
+
+Recommended pipeline:
+1. Run tests on every commit
+2. Build jar
+3. Build Docker image
+4. Push image to ECR
+5. Deploy new ECS task revision
+
+Possible tools:
+- GitHub Actions
+- Jenkins
+- AWS CodePipeline
+
+## 20. MVP Scope
+
+For first version, build only:
+- create short URL
+- redirect URL
+- PostgreSQL persistence
+- Redis cache
+- Docker support
+- ECR push
+- ECS deployment
+
+Skip initially:
+- user accounts
+- detailed analytics
+- QR code generation
+- admin dashboard
+
+## 21. Suggested Timeline
+
+### Week 1
+- project setup
+- entity and repository design
+- create short URL API
+
+### Week 2
+- redirect flow
+- Redis integration
+- validation and exception handling
+
+### Week 3
+- Docker and Docker Compose
+- tests
+- basic analytics
+
+### Week 4
+- AWS ECR push
+- ECS deployment
+- monitoring and polish
+
+## 22. Final Recommendation
+
+Start with a clean MVP:
+- Spring Boot app
+- PostgreSQL for source of truth
+- Redis for fast lookup
+- Docker for packaging
+- ECR + ECS Fargate on AWS for deployment
+
+This gives a strong design that is easy to explain in interviews, practical to build, and scalable enough to extend later.
